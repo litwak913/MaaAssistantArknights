@@ -146,21 +146,160 @@ class Asst:
             config.encode("utf-8"),
         )
 
+    def async_connect(
+        self,
+        adb_path: str,
+        address: str,
+        config: str = "General",
+        block: bool = True,
+    ) -> int:
+        """
+        异步连接设备
+
+        :params:
+            ``adb_path``:       adb 程序的路径
+            ``address``:        adb 地址+端口
+            ``config``:         adb 配置，可参考 resource/config.json
+            ``block``:         是否阻塞直到连接结束
+
+        :return: 异步调用 ID，0 表示失败；结果通过 AsyncCallInfo 回调消息返回
+        """
+        return Asst.__lib.AsstAsyncConnect(
+            self.__ptr,
+            adb_path.encode("utf-8"),
+            address.encode("utf-8"),
+            config.encode("utf-8"),
+            block,
+        )
+
+    def attach_window(
+        self,
+        hwnd: int,
+        screencap_method: int,
+        mouse_method: int,
+        keyboard_method: int,
+    ) -> bool:
+        """
+        同步绑定到 Win32 窗口（仅 Windows）
+
+        :params:
+            ``hwnd``:               目标窗口句柄
+            ``screencap_method``:   截图方式，参见 utils.Win32ScreencapMethod
+            ``mouse_method``:       鼠标输入方式，参见 utils.Win32InputMethod
+            ``keyboard_method``:    键盘输入方式，参见 utils.Win32InputMethod
+
+        :return: 是否绑定成功
+        """
+        if not hasattr(Asst.__lib, "AsstAttachWindow"):
+            raise RuntimeError("AsstAttachWindow is only available on Windows")
+        return Asst.__lib.AsstAttachWindow(
+            self.__ptr,
+            hwnd,
+            int(screencap_method),
+            int(mouse_method),
+            int(keyboard_method),
+        )
+
+    def async_attach_window(
+        self,
+        hwnd: int,
+        screencap_method: int,
+        mouse_method: int,
+        keyboard_method: int,
+        block: bool = True,
+    ) -> int:
+        """
+        异步绑定到 Win32 窗口（仅 Windows）
+
+        :params:
+            ``hwnd``:               目标窗口句柄
+            ``screencap_method``:   截图方式，参见 utils.Win32ScreencapMethod
+            ``mouse_method``:       鼠标输入方式，参见 utils.Win32InputMethod
+            ``keyboard_method``:    键盘输入方式，参见 utils.Win32InputMethod
+            ``block``:              是否阻塞直到绑定结束
+
+        :return: 异步调用 ID，0 表示失败；结果通过 AsyncCallInfo 回调消息返回
+        """
+        if not hasattr(Asst.__lib, "AsstAsyncAttachWindow"):
+            raise RuntimeError("AsstAsyncAttachWindow is only available on Windows")
+        return Asst.__lib.AsstAsyncAttachWindow(
+            self.__ptr,
+            hwnd,
+            int(screencap_method),
+            int(mouse_method),
+            int(keyboard_method),
+            block,
+        )
+
     def get_image(self, size: int) -> bytes | None:
         """
         获取上次截图
+
         :params:
             ``size``:  图像字节数, 如 1280*720*3
 
-        : return: 成功时图像的字节; 失败时 None
+        :return: 成功时图像的字节; 失败时 None
         """
-        buffer_type = ctypes.c_byte * size
-        buffer = buffer_type()
-        buffer.value = b"\000" * size
-        if 0 < (got := Asst.__lib.AsstGetImage(self.__ptr, buffer, size)) <= size:
+        return self.__get_image_data(Asst.__lib.AsstGetImage, size)
+
+    def get_image_bgr(self, size: int) -> bytes | None:
+        """
+        获取上次截图的 BGR 数据
+
+        :params:
+            ``size``:  图像字节数, 如 1280*720*3
+
+        :return: 成功时 BGR 数据的字节; 失败时 None
+        """
+        return self.__get_image_data(Asst.__lib.AsstGetImageBgr, size)
+
+    def __get_image_data(self, getter, size: int) -> bytes | None:
+        buffer = (ctypes.c_byte * size)()
+        got = getter(self.__ptr, buffer, size)
+        if 0 < got <= size:
             return bytes(buffer)[:got]
-        else:
-            return None
+        return None
+
+    def get_uuid(self) -> str | None:
+        """
+        获取实例 UUID
+
+        :return: 成功时 UUID 字符串; 失败时 None
+        """
+        buffer_size = 256
+        while buffer_size <= 64 * 1024:
+            buffer = ctypes.create_string_buffer(buffer_size)
+            got = Asst.__lib.AsstGetUUID(self.__ptr, buffer, buffer_size)
+            if got != Asst.__lib.AsstGetNullSize():
+                return buffer.raw[:got].decode("utf-8")
+            buffer_size *= 2
+        return None
+
+    def get_tasks_list(self) -> list[int] | None:
+        """
+        获取当前任务 ID 列表
+
+        :return: 成功时任务 ID 列表; 失败时 None
+        """
+        # buff_size 的单位是元素个数而非字节数，且没有查询所需大小的接口，
+        # 因此按 2 的幂扩容重试，参见 src/MaaCore/AsstCaller.cpp 中的 AsstGetTasksList
+        count = 64
+        while count <= 64 * 1024:
+            buffer = (ctypes.c_int32 * count)()
+            got = Asst.__lib.AsstGetTasksList(self.__ptr, buffer, count)
+            if got != Asst.__lib.AsstGetNullSize():
+                return list(buffer)[:got]
+            count *= 2
+        return None
+
+    @staticmethod
+    def get_null_size() -> int:
+        """
+        获取接口失败时的返回值（AsstSize 的 -1）
+
+        :return: 空大小
+        """
+        return Asst.__lib.AsstGetNullSize()
 
     @staticmethod
     def set_connection_extras(name: str, extras: JSON):
@@ -231,6 +370,46 @@ class Asst:
         """
         return Asst.__lib.AsstRunning(self.__ptr)
 
+    def connected(self) -> bool:
+        """
+        是否已连接
+
+        :return: 是否已连接
+        """
+        return Asst.__lib.AsstConnected(self.__ptr)
+
+    def back_to_home(self) -> bool:
+        """
+        返回主界面
+
+        :return: 是否成功
+        """
+        return Asst.__lib.AsstBackToHome(self.__ptr)
+
+    def async_click(self, x: int, y: int, block: bool = True) -> int:
+        """
+        异步点击
+
+        :params:
+            ``x``:      点击位置 x
+            ``y``:      点击位置 y
+            ``block``:  是否阻塞直到点击结束
+
+        :return: 异步调用 ID，0 表示失败；结果通过 AsyncCallInfo 回调消息返回
+        """
+        return Asst.__lib.AsstAsyncClick(self.__ptr, x, y, block)
+
+    def async_screencap(self, block: bool = True) -> int:
+        """
+        异步截图
+
+        :params:
+            ``block``:  是否阻塞直到截图结束
+
+        :return: 异步调用 ID，0 表示失败；结果通过 AsyncCallInfo 回调消息返回
+        """
+        return Asst.__lib.AsstAsyncScreencap(self.__ptr, block)
+
     @staticmethod
     def log(level: str, message: str) -> None:
         """
@@ -265,28 +444,16 @@ class Asst:
             ctypes.c_char_p,
         )
 
-        Asst.__lib.AsstSetConnectionExtras.restype = ctypes.c_void_p
-        Asst.__lib.AsstSetConnectionExtras.argtypes = (
-            ctypes.c_char_p,
-            ctypes.c_char_p,
-        )
-
-        Asst.__lib.AsstGetImage.restype = ctypes.c_uint64
-        Asst.__lib.AsstGetImage.argtypes = (
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-            ctypes.c_uint64,
-        )
-
         Asst.__lib.AsstCreate.restype = ctypes.c_void_p
         Asst.__lib.AsstCreate.argtypes = ()
 
         Asst.__lib.AsstCreateEx.restype = ctypes.c_void_p
         Asst.__lib.AsstCreateEx.argtypes = (
-            ctypes.c_void_p,
+            Asst.CallBackType,
             ctypes.c_void_p,
         )
 
+        Asst.__lib.AsstDestroy.restype = None
         Asst.__lib.AsstDestroy.argtypes = (ctypes.c_void_p,)
 
         Asst.__lib.AsstSetInstanceOption.restype = ctypes.c_bool
@@ -336,7 +503,85 @@ class Asst:
         Asst.__lib.AsstRunning.restype = ctypes.c_bool
         Asst.__lib.AsstRunning.argtypes = (ctypes.c_void_p,)
 
+        Asst.__lib.AsstConnected.restype = ctypes.c_bool
+        Asst.__lib.AsstConnected.argtypes = (ctypes.c_void_p,)
+
+        Asst.__lib.AsstBackToHome.restype = ctypes.c_bool
+        Asst.__lib.AsstBackToHome.argtypes = (ctypes.c_void_p,)
+
+        Asst.__lib.AsstSetConnectionExtras.restype = None
+        Asst.__lib.AsstSetConnectionExtras.argtypes = (
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+        )
+
+        if platform.system().lower() == "windows":
+            Asst.__lib.AsstAttachWindow.restype = ctypes.c_bool
+            Asst.__lib.AsstAttachWindow.argtypes = (
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+            )
+
+            Asst.__lib.AsstAsyncAttachWindow.restype = ctypes.c_int
+            Asst.__lib.AsstAsyncAttachWindow.argtypes = (
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                ctypes.c_bool,
+            )
+
+        Asst.__lib.AsstAsyncClick.restype = ctypes.c_int
+        Asst.__lib.AsstAsyncClick.argtypes = (
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_bool,
+        )
+
+        Asst.__lib.AsstAsyncScreencap.restype = ctypes.c_int
+        Asst.__lib.AsstAsyncScreencap.argtypes = (
+            ctypes.c_void_p,
+            ctypes.c_bool,
+        )
+
+        Asst.__lib.AsstGetImage.restype = ctypes.c_uint64
+        Asst.__lib.AsstGetImage.argtypes = (
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint64,
+        )
+
+        Asst.__lib.AsstGetImageBgr.restype = ctypes.c_uint64
+        Asst.__lib.AsstGetImageBgr.argtypes = (
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint64,
+        )
+
+        Asst.__lib.AsstGetUUID.restype = ctypes.c_uint64
+        Asst.__lib.AsstGetUUID.argtypes = (
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint64,
+        )
+
+        Asst.__lib.AsstGetTasksList.restype = ctypes.c_uint64
+        Asst.__lib.AsstGetTasksList.argtypes = (
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint64,
+        )
+
+        Asst.__lib.AsstGetNullSize.restype = ctypes.c_uint64
+        Asst.__lib.AsstGetNullSize.argtypes = ()
+
         Asst.__lib.AsstGetVersion.restype = ctypes.c_char_p
+        Asst.__lib.AsstGetVersion.argtypes = ()
 
         Asst.__lib.AsstLog.restype = None
         Asst.__lib.AsstLog.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
