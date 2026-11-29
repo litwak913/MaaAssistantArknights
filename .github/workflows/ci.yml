@@ -34,6 +34,20 @@ on:
       - "resource_android/**"
       - "!**/*.md"
   workflow_dispatch:
+    inputs:
+      linux_only:
+        description: "Build Linux snapshot only (skip Windows/macOS/Android/MAAUnified)"
+        required: false
+        default: false
+        type: boolean
+      maa_cli_ref:
+        description: "maa-cli branch/tag/commit to build (empty for submodule pointer)"
+        required: false
+        type: string
+      maa_cli_repo:
+        description: "Git URL to fetch maa_cli_ref from (empty for upstream MaaAssistantArknights/maa-cli)"
+        required: false
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}${{ github.ref == 'refs/heads/dev-v2' && format('-{0}', github.sha) || '' }}
@@ -114,6 +128,7 @@ jobs:
   windows:
     name: Build for Windows (${{ matrix.arch }})
     needs: meta
+    if: ${{ !inputs.linux_only }}
     strategy:
       matrix:
         arch: [arm64, x64]
@@ -288,6 +303,14 @@ jobs:
         shell: bash
         run: bash ./.github/scripts/sync-optional-submodules.sh --init --depth 1 src/MaaUtils 3rdparty/EmulatorExtras src/maa-cli
 
+      - name: Checkout maa-cli override (if provided)
+        if: inputs.maa_cli_ref != ''
+        working-directory: src/maa-cli
+        run: |
+          git remote set-url origin ${{ inputs.maa_cli_repo || 'https://github.com/MaaAssistantArknights/maa-cli.git' }}
+          git fetch --depth 1 origin ${{ inputs.maa_cli_ref }}
+          git checkout --progress FETCH_HEAD
+
       - name: Cache MaaDeps
         id: cache-maadeps
         uses: actions/cache@v6
@@ -399,6 +422,7 @@ jobs:
   android:
     name: Build for Android (${{ matrix.arch }})
     needs: meta
+    if: ${{ !inputs.linux_only }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -475,6 +499,7 @@ jobs:
   macOS-Core:
     name: Build Core for macOS (${{ matrix.arch }})
     needs: meta
+    if: ${{ !inputs.linux_only }}
     runs-on: macos-26
     strategy:
       matrix:
@@ -543,6 +568,7 @@ jobs:
   macOS-GUI:
     name: Build GUI for macOS
     needs: [meta, macOS-Core]
+    if: ${{ !inputs.linux_only }}
     runs-on: macos-26
     steps:
       - name: Checkout repository
@@ -706,6 +732,7 @@ jobs:
   avalonia:
     name: Build MAAUnified (Avalonia) ${{ matrix.name }}
     needs: [meta, windows, ubuntu, macOS-Core]
+    if: ${{ !inputs.linux_only }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
